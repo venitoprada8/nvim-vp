@@ -665,3 +665,43 @@ local function send_request()
 end
 
 vim.keymap.set("n", "<leader>Rs", send_request, { desc = "Ejecutar request (curl)" })
+
+-- Largo de palabra y linea, sin contar comillas simples ni dobles
+local function strip_quotes(s)
+  return (s:gsub("[\"']", ""))
+end
+
+-- Texto entre comillas (simples o dobles) que contiene el cursor, o nil
+local function quoted_at_cursor()
+  local line = vim.api.nvim_get_current_line()
+  local col = vim.api.nvim_win_get_cursor(0)[2] + 1
+  for _, q in ipairs({ '"', "'" }) do
+    local pos = 1
+    while true do
+      local open = line:find(q, pos, true)
+      if not open then
+        break
+      end
+      local close = line:find(q, open + 1, true)
+      if not close then
+        break
+      end
+      if col >= open and col <= close then
+        return line:sub(open + 1, close - 1)
+      end
+      pos = close + 1
+    end
+  end
+  return nil
+end
+
+-- Dentro de comillas: cuenta todo lo de adentro. Fuera de comillas: el WORD bajo el cursor sin comillas.
+vim.keymap.set("n", "<leader>nw", function()
+  local text = quoted_at_cursor() or strip_quotes(vim.fn.expand("<cWORD>"))
+  vim.notify(("word -> %d"):format(vim.fn.strchars(text)))
+end, { desc = "Largo de texto entre comillas o palabra" })
+
+vim.keymap.set("n", "<leader>nl", function()
+  local clean = strip_quotes(vim.api.nvim_get_current_line())
+  vim.notify(("linea -> %d"):format(vim.fn.strchars(clean)))
+end, { desc = "Largo de linea (sin comillas)" })
