@@ -12,12 +12,8 @@ return {
         -- Bash
         "shfmt",
         "shellcheck",
-        -- Python
-        "ruff",
-        "mypy",
-        -- TypeScript / JavaScript
+        -- JSON / YAML / Markdown
         "prettier",
-        "eslint_d",
         -- Java (Spring Boot)
         "google-java-format",
         "java-debug-adapter",

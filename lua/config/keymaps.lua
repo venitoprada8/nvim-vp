@@ -2,15 +2,18 @@
 -- Default keymaps that are always set: https://github.com/LazyVim/LazyVim/blob/main/lua/lazyvim/config/keymaps.lua
 -- Add any additional keymaps here
 
--- Ctrl+Click -> ir a la definicion LSP
-vim.keymap.set("n", "<C-LeftMouse>", "<cmd>lua vim.lsp.buf.definition()<CR>", { desc = "Ir a definicion (Ctrl+Click)" })
+-- Ctrl+Click: abre la URL bajo el mouse en el navegador, o va a la definicion LSP
+require("config.url_open").setup()
 
 -- Ejecutar requests con curl (sin plugins)
 -- Acepta dos formatos bajo el cursor:
 --   1) Bloque .http separado por "###": "METODO URL", headers "Clave: valor", linea en blanco, body.
 --      Una linea "# @insecure" antes de "METODO URL" equivale a curl -k.
 --   2) Comando curl copiado tal cual (--location, --header, --data-raw, --form, etc.).
+-- Variables: una linea "@base_url = https://api.dev.com" en el archivo, usada como {{base_url}}
+--   en la URL, headers o body. Si falta una variable, no se ejecuta y se avisa.
 -- La ventana de resultado muestra primero el request enviado (para validar) y luego la respuesta.
+--   Se cierra con "q" (mapeo solo de ese buffer).
 -- Las opciones de curl no soportadas se ignoran y se avisan con "!!" en la seccion Request.
 local function tokenize_shell(text)
   local tokens, current, i, n = {}, nil, 1, #text
@@ -610,16 +613,58 @@ local function run_request(request)
   highlight_result(buf, lines, json_ranges)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].modifiable = false
+  vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = buf, silent = true, desc = "Cerrar resultado" })
   vim.cmd("botright 15split")
   vim.api.nvim_win_set_buf(0, buf)
+end
+
+-- Variables del archivo: lineas "@nombre = valor" (en cualquier parte del buffer).
+-- Se usan como {{nombre}}. Un valor puede referenciar variables definidas antes.
+local VAR_PATTERN = "{{%s*([%w_%.%-]+)%s*}}"
+
+local function apply_vars(text, vars, missing)
+  return (text:gsub(VAR_PATTERN, function(name)
+    if vars[name] ~= nil then
+      return vars[name]
+    end
+    missing[name] = true
+  end))
+end
+
+local function collect_vars(all)
+  local vars = {}
+  for _, line in ipairs(all) do
+    local name, value = line:match("^%s*@([%w_%.%-]+)%s*=%s*(.-)%s*$")
+    if name then
+      vars[name] = apply_vars(value, vars, {})
+    end
+  end
+  return vars
+end
+
+-- Avisa y devuelve true si quedaron variables sin definir.
+local function report_missing(missing)
+  local names = vim.tbl_keys(missing)
+  if #names == 0 then
+    return false
+  end
+  table.sort(names)
+  vim.notify("Variable sin definir: " .. table.concat(names, ", "), vim.log.levels.ERROR)
+  return true
 end
 
 local function send_request()
   local all = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   local cursor = vim.api.nvim_win_get_cursor(0)[1]
+  local vars = collect_vars(all)
+  local missing = {}
 
   local curl_text = extract_curl_command(all, cursor)
   if curl_text then
+    curl_text = apply_vars(curl_text, vars, missing)
+    if report_missing(missing) then
+      return
+    end
     local request = parse_curl(curl_text)
     if not request then
       vim.notify("No se encontro una URL en el comando curl", vim.log.levels.ERROR)
@@ -652,7 +697,10 @@ local function send_request()
 
   local block = {}
   for i = start, stop do
-    table.insert(block, all[i])
+    table.insert(block, apply_vars(all[i], vars, missing))
+  end
+  if report_missing(missing) then
+    return
   end
 
   local request, headers, body = parse_http_block(block)
@@ -705,3 +753,25 @@ vim.keymap.set("n", "<leader>nl", function()
   local clean = strip_quotes(vim.api.nvim_get_current_line())
   vim.notify(("linea -> %d"):format(vim.fn.strchars(clean)))
 end, { desc = "Largo de linea (sin comillas)" })
+
+-- Runner SQL sobre nvim-dbee (modulo en lua/config/sql_runner.lua)
+local sql = require("config.sql_runner")
+
+vim.keymap.set("n", "<leader>Rq", function()
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  sql.run(sql.statement_at_cursor(vim.api.nvim_buf_get_lines(0, 0, -1, false), row, col))
+end, { desc = "Ejecutar sentencia SQL bajo el cursor (dbee)" })
+
+vim.keymap.set("x", "<leader>Rq", function()
+  local text = sql.selection_text()
+  vim.cmd("normal! \27")
+  sql.run(text)
+end, { desc = "Ejecutar seleccion SQL (dbee)" })
+
+vim.keymap.set("n", "<leader>Rc", function()
+  sql.pick_connection()
+end, { desc = "Elegir conexion SQL (dbee)" })
+
+vim.keymap.set("n", "<leader>Rx", function()
+  sql.cancel()
+end, { desc = "Cancelar consulta SQL en curso (dbee)" })

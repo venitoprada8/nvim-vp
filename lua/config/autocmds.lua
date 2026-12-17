@@ -33,6 +33,9 @@ local function is_utf8(s)
   return true
 end
 
+-- Coloreado y validacion de comandos curl en buffers .http (lua/config/curl_highlight.lua)
+require("config.curl_highlight").setup()
+
 vim.api.nvim_create_autocmd("User", {
   pattern = "RestResponsePre",
   group = vim.api.nvim_create_augroup("rest_response_utf8", { clear = true }),
