@@ -93,9 +93,38 @@ local function normalize_form_path(value)
   return (value:gsub('^([^=]*=[@<]"?)/(%a:[/\\])', "%1%2"))
 end
 
+-- Percent-encoding como curl: solo A-Z a-z 0-9 - . _ ~ quedan sin codificar
+local function url_encode(value)
+  return (value:gsub("[^%w%-%._~]", function(c)
+    return string.format("%%%02X", c:byte())
+  end))
+end
+
+-- --data-urlencode: "nombre=contenido", "=contenido", "contenido", "nombre@archivo", "@archivo"
+-- Devuelve el fragmento ya codificado, o nil y un mensaje si el archivo no se puede leer
+local function encode_data_urlencode(arg)
+  local name, content = arg:match("^([^=@]*)=(.*)$")
+  if name then
+    return (name ~= "" and (name .. "=") or "") .. url_encode(content)
+  end
+  local fname, path = arg:match("^([^=@]*)@(.+)$")
+  if path then
+    local fh = io.open(vim.fn.expand(path), "rb")
+    if not fh then
+      return nil, "Archivo no encontrado en --data-urlencode: " .. path
+    end
+    local data = fh:read("*a")
+    fh:close()
+    return (fname ~= "" and (fname .. "=") or "") .. url_encode(data)
+  end
+  return url_encode(arg)
+end
+
 local function parse_curl(text)
   local tokens = tokenize_shell(text)
-  local request = { method = nil, url = nil, headers = {}, body = nil, forms = {}, unsupported = {} }
+  local request = { method = nil, url = nil, headers = {}, body = nil, forms = {}, unsupported = {}, dropped = {}, notes = {} }
+  local body_parts = {}
+  local last_unsupported = 0
   local i = 1
   while i <= #tokens do
     local t = tokens[i]
@@ -106,7 +135,20 @@ local function parse_curl(text)
       table.insert(request.headers, tokens[i + 1])
       i = i + 2
     elseif body_flags[t] then
-      request.body = tokens[i + 1]
+      -- curl une todos los -d/--data* con "&"
+      if tokens[i + 1] then
+        table.insert(body_parts, tokens[i + 1])
+      end
+      i = i + 2
+    elseif t == "--data-urlencode" then
+      if tokens[i + 1] then
+        local encoded, err = encode_data_urlencode(tokens[i + 1])
+        if encoded then
+          table.insert(body_parts, encoded)
+        else
+          table.insert(request.notes, err)
+        end
+      end
       i = i + 2
     elseif t == "--oauth2-bearer" then
       if tokens[i + 1] then
@@ -137,10 +179,18 @@ local function parse_curl(text)
       i = i + 1
     elseif t:match("^%-") then
       table.insert(request.unsupported, t)
+      last_unsupported = i
       i = i + 1
     else
+      -- Valor suelto justo despues de un flag no soportado: probablemente su argumento
+      if last_unsupported > 0 and last_unsupported == i - 1 then
+        table.insert(request.dropped, t)
+      end
       i = i + 1
     end
+  end
+  if #body_parts > 0 then
+    request.body = table.concat(body_parts, "&")
   end
   if not request.url then
     return nil
@@ -292,6 +342,12 @@ local function describe_request(request)
 
   for _, flag in ipairs(request.unsupported or {}) do
     table.insert(warnings, "Opcion no soportada (se ignoro): " .. flag)
+  end
+  for _, value in ipairs(request.dropped or {}) do
+    table.insert(warnings, "Valor descartado tras opcion no soportada: " .. value)
+  end
+  for _, note in ipairs(request.notes or {}) do
+    table.insert(warnings, note)
   end
   if body and body ~= "" then
     table.insert(lines, "")
